@@ -17,9 +17,34 @@ Layers, width, activation: up to you. 12 numbers in is a small input; the
 baseline bot that ships with the game has 120 parameters in total.
 """
 
+import math
+
 import torch
 import torch.nn as nn
+from torch.distributions import Bernoulli, Independent
+
+HIDDEN = 64
+
+
+class Actor(nn.Module):
+    """12 -> 64 -> 64 -> 3 tanh MLP, one Bernoulli per control."""
+
+    def __init__(self, obs_dim=12, n_actions=3, hidden=HIDDEN):
+        super().__init__()
+        self.body = nn.Sequential(
+            nn.Linear(obs_dim, hidden), nn.Tanh(),
+            nn.Linear(hidden, hidden), nn.Tanh(),
+        )
+        self.logits = nn.Linear(hidden, n_actions)
+        for layer in (self.body[0], self.body[2]):
+            nn.init.orthogonal_(layer.weight, math.sqrt(2))  # tanh gain
+        # Small policy head: PPO starts from near-uniform actions instead of
+        # saturated ones.
+        nn.init.orthogonal_(self.logits.weight, 0.01)
+
+    def forward(self, obs):
+        return Independent(Bernoulli(logits=self.logits(self.body(obs))), 1)
 
 
 def build_actor(obs_dim=12, n_actions=3):
-    raise NotImplementedError("write your actor in learner/actor.py")
+    return Actor(obs_dim, n_actions)
