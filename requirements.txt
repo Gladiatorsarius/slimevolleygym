@@ -1,2 +1,9 @@
-pyglet==1.5.11
-gym==0.19.0
+# Tested on Python 3.10, Linux. gym 0.25.x is the last gym that still has the
+# old 4-tuple step API this environment is written for, and it does not work
+# with numpy 2.
+--extra-index-url https://download.pytorch.org/whl/cpu
+numpy==1.26.4
+gym==0.25.2
+opencv-python==4.10.0.84
+pyglet==1.5.27
+torch==2.5.1

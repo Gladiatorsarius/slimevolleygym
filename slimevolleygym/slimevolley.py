@@ -101,7 +101,12 @@ rendering = None
 def checkRendering():
   global rendering
   if rendering is None:
-    from gym.envs.classic_control import rendering as rendering
+    # gym dropped gym.envs.classic_control.rendering after 0.22; the copy
+    # shipped with this repo (slimevolleygym/rendering.py) is that module.
+    # importlib, because this package re-exports a module-level name
+    # `rendering` (None) that would shadow the submodule.
+    import importlib
+    rendering = importlib.import_module("slimevolleygym.rendering")
 
 def setPixelObsMode():
   """

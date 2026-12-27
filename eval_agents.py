@@ -11,7 +11,6 @@ Model Choices
 BaselinePolicy: Default built-in opponent policy (trained in earlier 2015 project)
 
 baseline: Baseline Policy (built-in AI). Simple 120-param RNN.
-ppo: PPO trained using 96-cores for a long time vs baseline AI (train_ppo_mpi.py)
 cma: CMA-ES with small network trained vs baseline AI using estool
 ga: Genetic algorithm with tiny network trained using simple tournament selection and self play (input x(train_ga_selfplay.py)
 random: random action agent
@@ -29,19 +28,12 @@ import argparse
 import slimevolleygym
 from slimevolleygym.mlp import makeSlimePolicy, makeSlimePolicyLite # simple pretrained models
 from slimevolleygym import BaselinePolicy
+from slimevolleygym.slimevolley import SlimeVolleyEnv
 from time import sleep
 
 #import cv2
 
 np.set_printoptions(threshold=20, precision=4, suppress=True, linewidth=200)
-
-PPO1 = None # from stable_baselines import PPO1 (only load if needed.)
-class PPOPolicy:
-  def __init__(self, path):
-    self.model = PPO1.load(path)
-  def predict(self, obs):
-    action, state = self.model.predict(obs, deterministic=True)
-    return action
 
 class RandomPolicy:
   def __init__(self, path):
@@ -97,7 +89,7 @@ def evaluate_multiagent(env, policy0, policy1, render_mode=False, n_trials=1000,
 
 if __name__=="__main__":
 
-  APPROVED_MODELS = ["baseline", "ppo", "ga", "cma", "random"]
+  APPROVED_MODELS = ["baseline", "ga", "cma", "random"]
 
   def checkchoice(choice):
     choice = choice.lower()
@@ -107,7 +99,6 @@ if __name__=="__main__":
 
   PATH = {
     "baseline": None,
-    "ppo": "zoo/ppo/best_model.zip",
     "cma": "zoo/cmaes/slimevolley.cma.64.96.best.json",
     "ga": "zoo/ga_sp/ga.json",
     "random": None,
@@ -115,16 +106,15 @@ if __name__=="__main__":
 
   MODEL = {
     "baseline": makeBaselinePolicy,
-    "ppo": PPOPolicy,
     "cma": makeSlimePolicy,
     "ga": makeSlimePolicyLite,
     "random": RandomPolicy,
   }
 
   parser = argparse.ArgumentParser(description='Evaluate pre-trained agents against each other.')
-  parser.add_argument('--left', help='choice of (baseline, ppo, cma, ga, random)', type=str, default="baseline")
+  parser.add_argument('--left', help='choice of (baseline, cma, ga, random)', type=str, default="baseline")
   parser.add_argument('--leftpath', help='path to left model (leave blank for zoo)', type=str, default="")
-  parser.add_argument('--right', help='choice of (baseline, ppo, cma, ga, random)', type=str, default="ga")
+  parser.add_argument('--right', help='choice of (baseline, cma, ga, random)', type=str, default="ga")
   parser.add_argument('--rightpath', help='path to right model (leave blank for zoo)', type=str, default="")
   parser.add_argument('--render', action='store_true', help='render to screen?', default=False)
   parser.add_argument('--day', action='store_true', help='daytime colors?', default=False)
@@ -140,7 +130,7 @@ if __name__=="__main__":
   if args.pixel:
     slimevolleygym.setPixelObsMode()
 
-  env = gym.make("SlimeVolley-v0")
+  env = SlimeVolleyEnv()
   env.seed(args.seed)
 
   render_mode = args.render
@@ -163,9 +153,6 @@ if __name__=="__main__":
     assert os.path.exists(args.leftpath), args.leftpath+" doesn't exist."
     path1 = args.leftpath
     print("path of left model", path1)
-
-  if c0.startswith("ppo") or c1.startswith("ppo"):
-    from stable_baselines import PPO1
 
   policy0 = MODEL[c0](path0) # the right agent
   policy1 = MODEL[c1](path1) # the left agent

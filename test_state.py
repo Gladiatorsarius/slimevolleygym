@@ -6,8 +6,8 @@ FPS (no-render): 100000 steps /7.956 seconds. 12.5K/s.
 
 import math
 import numpy as np
-import gym
 import slimevolleygym
+from slimevolleygym.slimevolley import SlimeVolleyEnv
 
 np.set_printoptions(threshold=20, precision=3, suppress=True, linewidth=200)
 
@@ -64,7 +64,7 @@ if __name__=="__main__":
 
   policy = slimevolleygym.BaselinePolicy() # defaults to use RNN Baseline for player
 
-  env = gym.make("SlimeVolley-v0")
+  env = SlimeVolleyEnv()
   env.seed(np.random.randint(0, 10000))
   #env.seed(689)
 
