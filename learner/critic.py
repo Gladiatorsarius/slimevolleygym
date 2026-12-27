@@ -13,9 +13,31 @@ It predicts the return the actor is going to get, and your PPO update uses it
 for the advantage. Layers and width: up to you.
 """
 
+import math
+
 import torch
 import torch.nn as nn
 
+HIDDEN = 64
+
+
+class Critic(nn.Module):
+    """12 -> 64 -> 64 -> 1 tanh MLP, one value per observation."""
+
+    def __init__(self, obs_dim=12, hidden=HIDDEN):
+        super().__init__()
+        self.body = nn.Sequential(
+            nn.Linear(obs_dim, hidden), nn.Tanh(),
+            nn.Linear(hidden, hidden), nn.Tanh(),
+            nn.Linear(hidden, 1),
+        )
+        for layer in (self.body[0], self.body[2]):
+            nn.init.orthogonal_(layer.weight, math.sqrt(2))  # tanh gain
+        nn.init.orthogonal_(self.body[4].weight, 1.0)
+
+    def forward(self, obs):
+        return self.body(obs).squeeze(-1)
+
 
 def build_critic(obs_dim=12):
-    raise NotImplementedError("write your critic in learner/critic.py")
+    return Critic(obs_dim)
