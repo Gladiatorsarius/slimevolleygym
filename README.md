@@ -45,8 +45,9 @@ cd slimevolleygym
 ./setup.sh
 ```
 
-`setup.sh` creates `.venv`, installs `requirements.txt` (Python 3.10, numpy,
-gym 0.25.2, opencv, pyglet, torch 2.5.1 CPU) and runs `check_setup.py`. Then:
+Requires [uv](https://docs.astral.sh/uv/). `setup.sh` creates `.venv` on Python
+3.12 (uv downloads it if needed), installs `requirements.txt` (numpy, gym
+0.25.2, opencv, pyglet, torch 2.5.1 CPU) and runs `check_setup.py`. Then:
 
 ```bash
 source .venv/bin/activate
@@ -55,9 +56,9 @@ source .venv/bin/activate
 By hand, if you prefer:
 
 ```bash
-python3 -m venv .venv && source .venv/bin/activate
-pip install -r requirements.txt
-pip install -e .
+uv venv --python 3.12 .venv && source .venv/bin/activate
+uv pip install -r requirements.txt
+uv pip install -e .
 ```
 
 ## How to

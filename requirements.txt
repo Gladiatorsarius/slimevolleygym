@@ -1,4 +1,4 @@
-# Tested on Python 3.10, Linux. gym 0.25.x is the last gym that still has the
+# Tested on Python 3.12, Linux (managed by uv). gym 0.25.x is the last gym that still has the
 # old 4-tuple step API this environment is written for, and it does not work
 # with numpy 2.
 --extra-index-url https://download.pytorch.org/whl/cpu
