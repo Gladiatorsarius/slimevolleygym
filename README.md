@@ -76,9 +76,12 @@ python train.py --opponent baseline --iterations 5 --render    # watch it play
 - `--opponent baseline` trains against the fixed built-in bot. Use this while you
   tune rewards: the opponent does not change, so a change in the score is your
   change.
-- `--opponent self` is self-play. The opponent starts random; when the agent
-  scores above `--promote-above` (0.5) against the baseline, it is saved as the
-  new champion and becomes the opponent.
+- `--opponent self` is self-play. The opponent is a frozen copy of your agent
+  from the start, also when you `--resume`. Every `--eval-every` iterations the
+  agent plays `--eval-episodes` games against that copy; above `--promote-above`
+  (0.5, half a point per game) the copy is replaced by the agent you have now
+  and becomes the new opponent. The built-in bot is only played as a progress
+  measure, it never decides a promotion.
 - Every iteration collects `--steps` steps (4096) and then calls `agent.update()`.
 - Every `--eval-every` iterations it plays `--eval-episodes` games against the
   baseline and saves `checkpoints/latest.pt`.

@@ -53,22 +53,27 @@ class BaselineOpponent:
 
 
 class FrozenAgentOpponent:
-    """A frozen copy of your agent: the opponent in self-play."""
+    """A frozen copy of your agent: the opponent in self-play.
+
+    It plays by sampling, like the agent itself, so it is not a fixed target
+    that can be memorised. Nothing trains it; it is replaced only when the
+    agent beats it.
+    """
 
     def __init__(self, agent):
         self.agent = copy.deepcopy(agent)
 
     def act(self, obs):
-        action, _, _ = self.agent.act(obs, deterministic=True)
+        action, _, _ = self.agent.act(obs)
         return np.asarray(action)
 
 
-def make_opponent(name, seed):
+def make_opponent(name, seed, agent):
     if name == "random":
         return RandomOpponent(seed)
     if name == "baseline":
         return BaselineOpponent()
-    return RandomOpponent(seed)  # "self": random until the first promotion
+    return FrozenAgentOpponent(agent)  # "self": a copy of the agent
 
 
 def collect(agent, opponent, env, steps, render=False):
@@ -149,6 +154,33 @@ def evaluate(agent, episodes, seed):
     return float(np.mean(scores)), float(np.std(scores))
 
 
+def evaluate_against(agent, opponent, episodes, seed):
+    """Play `episodes` games against `opponent`, both sides sampling.
+
+    This is the self-play promotion test: the agent has to beat the copy it is
+    training against, not the built-in bot.
+    """
+    env = SlimeVolleyEnv()
+    env.seed(seed)
+    scores = []
+
+    for _ in range(episodes):
+        obs = np.asarray(env.reset(), dtype=np.float64)
+        other_obs = obs.copy()
+        total = 0.0
+        done = False
+        while not done:
+            action, _, _ = agent.act(obs)
+            obs, reward, done, info = env.step(np.asarray(action),
+                                               opponent.act(other_obs))
+            other_obs = np.asarray(info["otherObs"], dtype=np.float64)
+            total += reward
+        scores.append(total)
+
+    env.close()
+    return float(np.mean(scores)), float(np.std(scores))
+
+
 def main():
     parser = argparse.ArgumentParser(
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -161,8 +193,8 @@ def main():
                         help="evaluate every N iterations (0 = never)")
     parser.add_argument("--eval-episodes", type=int, default=20)
     parser.add_argument("--promote-above", type=float, default=0.5,
-                        help="self-play: score against the baseline needed to "
-                             "become the new champion")
+                        help="self-play: mean score against your copy needed to "
+                             "replace it (0.5 = half a point per game)")
     parser.add_argument("--seed", type=int, default=17)
     parser.add_argument("--out", default=None,
                         help="run directory (default runs/<timestamp>)")
@@ -187,13 +219,13 @@ def main():
         agent = Agent(build_actor(OBS_DIM, N_ACTIONS), build_critic(OBS_DIM),
                       seed=args.seed)
 
-    opponent = make_opponent(args.opponent, args.seed)
+    opponent = make_opponent(args.opponent, args.seed, agent)
 
     log = open(log_path, "w", newline="")
     writer = csv.writer(log)
     writer.writerow(["iteration", "steps", "steps_per_second", "train_return",
                      "train_score", "episodes", "eval_mean", "eval_std",
-                     "promoted"])
+                     "eval_copy_mean", "eval_copy_std", "promoted"])
 
     print(f"run directory: {run_dir}")
     print(f"opponent: {args.opponent}")
@@ -224,24 +256,34 @@ def main():
         print(line, flush=True)
 
         eval_mean = eval_std = float("nan")
+        copy_mean = copy_std = float("nan")
         promoted = 0
         if args.eval_every and iteration % args.eval_every == 0:
             eval_mean, eval_std = evaluate(agent, args.eval_episodes,
                                            args.seed + iteration)
-            print(f"         eval vs baseline: {eval_mean:+.2f} "
-                  f"+- {eval_std:.2f} over {args.eval_episodes} games", flush=True)
-            agent.save(os.path.join(ckpt_dir, "latest.pt"))
-            if args.opponent == "self" and eval_mean > args.promote_above:
-                agent.save(os.path.join(ckpt_dir, "champion.pt"))
-                opponent = FrozenAgentOpponent(agent)
-                promoted = 1
-                print("         new champion saved, it is your opponent now",
+            print(f"         vs the built-in bot: {eval_mean:+.2f} "
+                  f"+- {eval_std:.2f} over {args.eval_episodes} games "
+                  f"(progress only)", flush=True)
+            if args.opponent == "self":
+                copy_mean, copy_std = evaluate_against(
+                    agent, opponent, args.eval_episodes,
+                    args.seed + iteration + 1)
+                print(f"         vs your copy:        {copy_mean:+.2f} "
+                      f"+- {copy_std:.2f} over {args.eval_episodes} games",
                       flush=True)
+                if copy_mean > args.promote_above:
+                    agent.save(os.path.join(ckpt_dir, "champion.pt"))
+                    opponent = FrozenAgentOpponent(agent)
+                    promoted = 1
+                    print("         you beat your copy: it is replaced by the "
+                          "agent you have now", flush=True)
+            agent.save(os.path.join(ckpt_dir, "latest.pt"))
 
         writer.writerow([iteration, total_steps, round(args.steps / elapsed, 1),
                          round(float(np.mean([e["return"] for e in recent])), 4) if recent else "",
                          round(float(np.mean([e["score"] for e in recent])), 4) if recent else "",
-                         len(episodes), eval_mean, eval_std, promoted])
+                         len(episodes), eval_mean, eval_std, copy_mean, copy_std,
+                         promoted])
         log.flush()
 
     agent.save(os.path.join(ckpt_dir, "latest.pt"))
