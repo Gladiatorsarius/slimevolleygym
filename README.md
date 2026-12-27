@@ -1,8 +1,10 @@
-# SlimeVolleyGym: the game and the harness are done, the learner is yours
+# SlimeVolleyGym: the game, the harness and the learner
 
 Slime Volleyball is a 2D 1v1 game. This repo is
 [hardmaru/slimevolleygym](https://github.com/hardmaru/slimevolleygym) (MIT, by David Ha),
-installed and wired up to the point where you write the learning parts.
+installed and wired up to the point where the learning parts are written: the
+actor, the critic and a PPO that trains, with every number in them commented.
+The reward is still the game's own, and that one is yours to change.
 
 You are the right slime. Left/Right move, Up jumps. Five lives each. The ball
 lands on your side and you lose a life, the episode ends when someone is out of
@@ -19,18 +21,20 @@ lives or after 3000 steps.
 | install check | `python check_setup.py` |
 | reference agents | `eval_agents.py` with the CMA-ES and GA zoo agents |
 
-## What you write (all in `learner/`)
+## What is in `learner/`
 
-| file | what goes in it |
+| file | what is in it |
 |---|---|
-| `learner/rewards.py` | `compute_reward(...)`, the reward the agent trains on. It ships as the game's own +1 / -1 so the loop runs. Replace it with your design and watch what changes. |
-| `learner/actor.py` | `build_actor()`: the policy network, 12 numbers in, a distribution over the 3 controls out |
-| `learner/critic.py` | `build_critic()`: the value network, 12 numbers in, one number out |
-| `learner/ppo.py` | `Agent`: `act()`, `update()`, `save()`, `load()`. This is your PPO. |
+| `learner/rewards.py` | `compute_reward(...)`, the reward the agent trains on. **Yours.** It ships as the game's own +1 / -1 so the loop runs. Replace it with your design and watch what changes. |
+| `learner/actor.py` | `build_actor()`: the policy network, 12 numbers in, a distribution over the 3 controls out. A 12-64-64 tanh MLP returning three independent Bernoullis. |
+| `learner/critic.py` | `build_critic()`: the value network, 12 numbers in, one number out. A 12-64-64 tanh MLP. |
+| `learner/ppo.py` | `Agent`: `act()`, `update()`, `save()`, `load()`. Clipped PPO, the settings the game's own script used. |
 
 Each file's docstring states exactly what `train.py` calls, so the harness does
-not care how you write them. `check_setup.py` tells you which of them are still
-empty.
+not care how they are written. Every constant in `ppo.py`, `actor.py` and
+`critic.py` says what it does and what raising or lowering it changes, so the
+settings are yours to pick too. `check_setup.py` tells you which of them are
+still empty.
 
 ## Install
 
@@ -114,8 +118,8 @@ Changes to the upstream tree, so it runs on a current Python:
 
 - Removed the PPO training scripts, the pretrained PPO zoo models and the
   pixel/Atari demos. They need stable-baselines 2, which does not install on
-  Python 3.10, and the PPO here is yours anyway. The CMA-ES and GA zoo agents
-  still work.
+  Python 3.10, and the PPO here is a plain PyTorch one in `learner/ppo.py`
+  anyway. The CMA-ES and GA zoo agents still work.
 - `test_state.py` and `eval_agents.py` create the environment directly instead
   of through `gym.make`: gym's wrappers take one action, and self-play steps the
   env with two.
