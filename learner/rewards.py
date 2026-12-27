@@ -23,7 +23,8 @@ helped: train.py evaluates that against the built-in bot every few iterations,
 and the score is what tells you "better" from "different".
 """
 
-
 def compute_reward(obs, action, next_obs, game_reward, done, info):
-    # TODO: replace this with your reward function.
-    return game_reward
+    reward = float(5 * game_reward)
+    if obs[4] > 0 and next_obs[4] < 0:
+        reward += 0.1
+    return reward

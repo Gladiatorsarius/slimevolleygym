@@ -65,7 +65,7 @@ EPOCHS = 10
 # but starts to overfit a single 4096-step sample; lowering it to 1-3 makes
 # each update almost a single policy-gradient step and needs far more steps.
 
-MINIBATCH = 64
+MINIBATCH = 256
 # How many steps go through the network at once. It changes nothing about the
 # maths (the loss is averaged the same way), only speed and the noise in the
 # gradient: 64 is small enough to fit any CPU and large enough that the
@@ -80,7 +80,7 @@ LEARNING_RATE = 3e-4
 # to one action and the score never recovers. Lowering it (1e-4) is safer but
 # needs proportionally more steps.
 
-LR_DECAY_STEPS = 3_000_000
+LR_DECAY_STEPS = 20_000_000
 # The learning rate falls in a straight line from LEARNING_RATE to 0 over this
 # many collected steps, then stays at 0. The end of training is where a fixed
 # learning rate hurts most: the policy is good and a 3e-4 step undoes it.
@@ -111,7 +111,7 @@ CLIP_RATIO = 0.2
 # per update, which learns faster and then falls off a cliff; lowering it
 # (0.1) is very conservative and slow.
 
-ENTROPY_COEF = 0.0
+ENTROPY_COEF = 0.01
 # Weight on the entropy bonus, which pushes the policy away from being
 # certain. 0 means no bonus at all: the policy is free to become
 # deterministic as soon as it is confident. Raising it (0.01) keeps exploring
