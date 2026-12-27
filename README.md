@@ -18,6 +18,7 @@ lives or after 3000 steps.
 | play against the built-in bot | `python play.py` (or `test_state.py`, upstream's demo) |
 | the training loop | `train.py`: rollout, opponent, logging, checkpoints, evaluation |
 | play against your own bot | `python play.py --bot runs/<run>/checkpoints/latest.pt` |
+| watch your bot play the built-in bot | `python play.py --watch --bot runs/<run>/checkpoints/latest.pt` |
 | install check | `python check_setup.py` |
 | reference agents | `eval_agents.py` with the CMA-ES and GA zoo agents |
 
@@ -59,15 +60,40 @@ pip install -r requirements.txt
 pip install -e .
 ```
 
+## How to
+
+From the repo root with the venv active:
+
+| what | command |
+|---|---|
+| train against the built-in bot | `python train.py --opponent baseline --iterations 200` |
+| train by self-play | `python train.py --opponent self --iterations 1000` |
+| play the game yourself | `python play.py` |
+| play against your own bot | `python play.py --bot runs/<run>/checkpoints/latest.pt` |
+| watch your bot play the built-in bot | `python play.py --watch --bot runs/<run>/checkpoints/latest.pt` |
+| continue a run from a checkpoint | `python train.py --resume runs/<run>/checkpoints/latest.pt` |
+
+`--resume` takes the checkpoint file itself, not the run folder. A run writes
+`checkpoints/latest.pt` every `--eval-every` iterations and at the end, and in
+self-play it also writes `champion.pt` each time your agent beats the copy it
+trains against. `--out runs/<name>` picks the run folder instead of the
+timestamp.
+
+`--watch` is your bot on the right and the built-in bot on the left, both
+playing by themselves; `--games 10` plays ten games and prints the tally. It
+needs `--bot`. To watch training instead, add `--render` to `train.py`.
+
 ## Play it
 
 ```bash
 python play.py                                             # you vs the built-in 2015 bot
 python play.py --bot runs/20261227-154500/checkpoints/latest.pt   # you vs your bot
+python play.py --watch --bot runs/20261227-154500/checkpoints/latest.pt   # your bot vs the built-in bot
 ```
 
-Arrow keys, Up jumps, the bot plays the left side. It opens a window, so it
-needs a display.
+Arrow keys, Up jumps, the bot plays the left side. `--watch` gives your side to
+the bot as well, so nothing is pressed. It opens a window, so it needs a
+display.
 
 ## Train
 
