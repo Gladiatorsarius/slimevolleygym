@@ -69,6 +69,7 @@ From the repo root with the venv active:
 |---|---|
 | train against the built-in bot | `python train.py --opponent baseline --iterations 200` |
 | train by self-play | `python train.py --opponent self --iterations 1000` |
+| train on several games at once | `python train.py --opponent baseline --iterations 200 --parallel 8` |
 | play the game yourself | `python play.py` |
 | play against your own bot | `python play.py --bot runs/<run>/checkpoints/latest.pt` |
 | watch your bot play the built-in bot | `python play.py --watch --bot runs/<run>/checkpoints/latest.pt` |
@@ -101,6 +102,7 @@ display.
 ```bash
 python train.py --opponent baseline --iterations 200
 python train.py --opponent self --iterations 1000
+python train.py --opponent baseline --iterations 200 --parallel 8
 python train.py --opponent baseline --iterations 5 --render    # watch it play
 ```
 
@@ -114,6 +116,21 @@ python train.py --opponent baseline --iterations 5 --render    # watch it play
   and becomes the new opponent. The built-in bot is only played as a progress
   measure, it never decides a promotion.
 - Every iteration collects `--steps` steps (4096) and then calls `agent.update()`.
+- `--parallel N` plays N games at once, all feeding the one agent. `--steps`
+  stays the total for the iteration and is split over the games, so
+  `--parallel 8` is 512 steps in each of 8 games and the agent still trains on
+  4096 steps per iteration: the same amount of learning, collected faster. The
+  games run on between iterations, so an episode that is still going when an
+  iteration ends carries on in the next one instead of being thrown away.
+  `--render` draws only the first game. `--parallel 1` is what it was before.
+- Why it is faster: the network is handed all the games' observations at once,
+  once per step, and a pass through a network this small costs about the same
+  for 8 observations as for 1. Measured on a 2-core container, `--parallel 8`
+  collects 4096 steps in 0.18s instead of 0.69s (3.8x) against the built-in
+  bot, and 0.23s instead of 1.10s (4.8x) in self-play. A whole iteration goes
+  from 1.61s to 1.11s (1.5x), because the PPO update is the rest of the time
+  and it does not care how the steps were collected. The more games, the more
+  of the game time you get back; the update cost per step stays the same.
 - Every `--eval-every` iterations it plays `--eval-episodes` games against the
   baseline and saves `checkpoints/latest.pt`.
 - Everything lands in `runs/<timestamp>/`: `log.csv` and `checkpoints/`.

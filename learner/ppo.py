@@ -1,12 +1,16 @@
 """PPO for SlimeVolley.
 
-train.py builds this as Agent(actor, critic, seed=...) and calls exactly four
+train.py builds this as Agent(actor, critic, seed=...) and calls exactly five
 things on it:
 
     act(obs, deterministic=False) -> (action, logprob, value)
+    act_batch(obs_batch, deterministic=False) -> (actions, logprobs, values)
     update(batch) -> a dict of numbers to log
     save(path)
     Agent.load(path)
+
+act() is act_batch() with one observation, so there is one implementation of
+"what the policy does" and --parallel cannot drift away from a single game.
 
 One update is one pass of the algorithm:
 
@@ -166,27 +170,57 @@ def truncated_episode_ends(dones, time_limit=TIME_LIMIT):
     return torch.as_tensor(truncated)
 
 
-def advantages_and_returns(rewards, values, dones, truncated, last_value):
+def advantages_and_returns(rewards, values, dones, truncated, last_values,
+                           segment_starts):
     """GAE backwards over one rollout, and the critic's targets.
 
-    rewards, values, dones and truncated are [T]; last_value is the critic's
-    value of the observation after the last step. Returns (advantages,
-    returns) as [T] tensors, returns being what the critic is trained to
-    predict: the advantage plus the value it had, i.e. the discounted return
-    from that step.
+    rewards, values, dones, truncated and segment_starts are [T]; last_values
+    is one value per segment, the critic's value of the observation after that
+    segment's last step.
+
+    A segment is one game's block of steps. train.py collects from one game by
+    default, so there is one segment; with --parallel there are several, one
+    after another, and the value of a state in one game must never be used as
+    the "next state" of a step in another. That is what the segment
+    boundaries are for: the last step of a segment is treated as an end, so
+    nothing is carried across the join.
+
+    Returns (advantages, returns) as [T] tensors, returns being what the
+    critic is trained to predict: the advantage plus the value it had, i.e.
+    the discounted return from that step.
     """
     n = rewards.shape[0]
+    segment = np.cumsum(np.asarray(segment_starts, dtype=np.int64)) - 1
+    end_of_segment = np.zeros(n, dtype=bool)
+    end_of_segment[-1] = True
+    end_of_segment[:-1] |= segment[1:] != segment[:-1]
+
+    # The value of the state after each step: the critic's value of the next
+    # step in the same segment, or the segment's own last observation when
+    # this is the last step of the segment.
+    next_values = torch.empty(n)
+    next_values[:-1] = values[1:]
+    next_values[end_of_segment] = last_values[
+        torch.as_tensor(segment[end_of_segment])]
+
+    # 0 at a real end of episode: the state after it is worth nothing, so
+    # neither the reward nor the advantage carries past it. An episode cut off
+    # by the time limit keeps going, which is why it is not a stop.
+    not_terminal = torch.ones(n)
+    not_terminal[dones & ~truncated] = 0.0
+
     advantages = torch.zeros(n)
     gae = 0.0
-    next_value = last_value
     for t in reversed(range(n)):
-        # 0 at a real end of episode (the state after it is worth nothing),
-        # 1 otherwise, including an episode cut off by the time limit.
-        not_terminal = 0.0 if dones[t] and not truncated[t] else 1.0
-        delta = rewards[t] + GAMMA * next_value * not_terminal - values[t]
-        gae = delta + GAMMA * GAE_LAMBDA * not_terminal * gae
+        # The last step of a segment is followed by another game's first step,
+        # so the advantage accumulated there belongs to that game and is
+        # dropped here rather than carried into this one.
+        if end_of_segment[t]:
+            gae = 0.0
+        delta = (rewards[t] + GAMMA * next_values[t] * not_terminal[t]
+                 - values[t])
+        gae = delta + GAMMA * GAE_LAMBDA * not_terminal[t] * gae
         advantages[t] = gae
-        next_value = values[t]
     return advantages, advantages + values
 
 
@@ -211,15 +245,20 @@ class Agent:
     # -- acting ------------------------------------------------------------
 
     @torch.no_grad()
-    def act(self, obs, deterministic=False):
-        """One step: (action, logprob, value) for a single 12-number obs.
+    def act_batch(self, obs_batch, deterministic=False):
+        """One step for several games at once: (actions, logprobs, values).
 
-        train.py hands over float64 numpy (the env's dtype); the networks are
-        float32, so the cast happens here, once, and nowhere else.
+        obs_batch is [B, 12] float64 numpy (the env's dtype); the networks are
+        float32, so the cast happens here, once, and nowhere else. Returns
+        actions as 0/1 numpy [B, 3], logprobs [B] and values [B].
+
+        This exists for --parallel: a pass through a network this small costs
+        about the same for one observation as for eight, so the games get
+        their actions for the price of one game's worth of work.
         """
-        x = torch.as_tensor(np.asarray(obs, dtype=np.float32)).unsqueeze(0)
+        x = torch.as_tensor(np.asarray(obs_batch, dtype=np.float32))
         dist = self.actor(x)
-        value = float(self.critic(x)[0])
+        values = self.critic(x)
         if deterministic:
             # Greedy: each button on if its probability is over a half. The
             # distribution is three independent Bernoullis, so there is no
@@ -228,8 +267,15 @@ class Agent:
             action = (dist.mean > 0.5).float()
         else:
             action = dist.sample()
-        logprob = float(dist.log_prob(action)[0])
-        return action[0].numpy(), logprob, value
+        logprob = dist.log_prob(action)
+        return action.numpy(), logprob.numpy(), values.numpy()
+
+    @torch.no_grad()
+    def act(self, obs, deterministic=False):
+        """One step: (action, logprob, value) for a single 12-number obs."""
+        action, logprob, value = self.act_batch(
+            np.asarray(obs, dtype=np.float64)[None], deterministic)
+        return action[0], float(logprob[0]), float(value[0])
 
     # -- learning ----------------------------------------------------------
 
@@ -241,20 +287,33 @@ class Agent:
             np.asarray(batch["logprobs"], dtype=np.float32))
         old_values = torch.as_tensor(np.asarray(batch["values"], dtype=np.float32))
         rewards = torch.as_tensor(np.asarray(batch["rewards"], dtype=np.float32))
-        dones = torch.as_tensor(np.asarray(batch["dones"], dtype=np.float32))
-        last_obs = torch.as_tensor(
-            np.asarray(batch["last_obs"], dtype=np.float32)).unsqueeze(0)
+        dones = torch.as_tensor(np.asarray(batch["dones"], dtype=np.float32)) > 0.5
         n = rewards.shape[0]
 
+        # One last observation per game, [games, 12]: the state each game's
+        # block of steps ends in, which is what its last step bootstraps from.
+        last_obs = torch.as_tensor(np.asarray(batch["last_obs"], dtype=np.float32))
+        if last_obs.ndim == 1:
+            last_obs = last_obs.unsqueeze(0)
         with torch.no_grad():
-            last_value = float(self.critic(last_obs)[0])
+            last_values = self.critic(last_obs)
 
-        # Where the episode ran out of steps rather than being lost, then the
+        # Where the episode ran out of steps rather than being lost, and where
+        # one game's block of steps ends and the next begins, then the
         # advantages: for each step, how much better the reward plus the value
         # of the next state turned out than the critic said it would be.
-        truncated = truncated_episode_ends(dones)
+        if "truncated" in batch:
+            truncated = torch.as_tensor(
+                np.asarray(batch["truncated"], dtype=bool))
+        else:
+            truncated = truncated_episode_ends(dones)
+        if "reset" in batch:
+            segment_starts = np.asarray(batch["reset"], dtype=bool)
+        else:
+            segment_starts = np.zeros(n, dtype=bool)
+            segment_starts[0] = True
         advantages, returns = advantages_and_returns(
-            rewards, old_values, dones > 0.5, truncated, last_value)
+            rewards, old_values, dones, truncated, last_values, segment_starts)
 
         if NORMALIZE_ADVANTAGE:
             advantages = (advantages - advantages.mean()) / (

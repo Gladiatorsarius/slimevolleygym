@@ -7,6 +7,7 @@ Yours: the four files in learner/ (rewards, actor, critic, ppo).
 
     python train.py --opponent baseline --iterations 200
     python train.py --opponent self --iterations 1000
+    python train.py --opponent baseline --iterations 200 --parallel 8
     python train.py --opponent baseline --iterations 5 --render
 """
 
@@ -41,6 +42,10 @@ class RandomOpponent:
     def act(self, obs):
         return self.rng.randint(0, 2, size=N_ACTIONS)
 
+    def act_batch(self, obs_batch):
+        """The same, for every game at once: one row of 0/1 per game."""
+        return self.rng.randint(0, 2, size=(len(obs_batch), N_ACTIONS))
+
 
 class BaselineOpponent:
     """The 2015 baseline bot that ships with the game."""
@@ -67,66 +72,132 @@ class FrozenAgentOpponent:
         action, _, _ = self.agent.act(obs)
         return np.asarray(action)
 
-
-def make_opponent(name, seed, agent):
-    if name == "random":
-        return RandomOpponent(seed)
-    if name == "baseline":
-        return BaselineOpponent()
-    return FrozenAgentOpponent(agent)  # "self": a copy of the agent
+    def act_batch(self, obs_batch):
+        action, _, _ = self.agent.act_batch(obs_batch)
+        return action
 
 
-def collect(agent, opponent, env, steps, render=False):
-    """Play `steps` steps and return (batch, finished episodes)."""
-    obs = np.asarray(env.reset(), dtype=np.float64)
-    other_obs = obs.copy()
+class Opponents:
+    """All the games' opponents, asked for their actions together.
 
-    batch = {k: [] for k in ("obs", "actions", "logprobs", "values",
-                             "rewards", "dones", "next_obs")}
-    episode_return = 0.0
-    episode_score = 0.0
-    returns, scores = [], []
+    The built-in bot is a tiny recurrent network: its own last outputs are
+    part of its next input, so it carries memory from step to step. Two games
+    sharing one copy would write over each other's memory, so `baseline` gets
+    one policy per game. The random and self-play opponents keep no state
+    between steps, so one of them serves every game, and for self-play that
+    means one network pass for all the games instead of one pass each.
+    """
+
+    def __init__(self, name, seed, agent, count):
+        self.name = name
+        if name == "baseline":
+            self.policies = [BaselineOpponent() for _ in range(count)]
+        elif name == "random":
+            self.opponent = RandomOpponent(seed)
+        else:  # "self": a copy of the agent, shared by every game
+            self.opponent = FrozenAgentOpponent(agent)
+
+    def act(self, other_obs):
+        """One action per game, for the observations the games are in now."""
+        if self.name == "baseline":
+            return np.stack([policy.act(obs)
+                             for policy, obs in zip(self.policies, other_obs)])
+        return self.opponent.act_batch(other_obs)
+
+
+class Game:
+    """One running game, kept from one iteration to the next.
+
+    A game owns its environment, the two observations (yours and your
+    opponent's) and the episode it is in the middle of. Keeping the games
+    between iterations means an episode that is still going when an iteration
+    ends carries on in the next one, instead of being thrown away and started
+    again - which with several games would throw away most of what they had
+    played.
+    """
+
+    def __init__(self, seed):
+        self.env = SlimeVolleyEnv()
+        self.env.seed(seed)
+        self.obs = np.asarray(self.env.reset(), dtype=np.float64)
+        self.other_obs = self.obs.copy()
+        self.episode_return = 0.0
+        self.episode_score = 0.0
+
+
+BATCH_KEYS = ("obs", "actions", "logprobs", "values", "rewards", "dones",
+              "next_obs", "truncated")
+
+
+def collect(agent, opponents, games, steps, render=False):
+    """Play `steps` steps in every game; return (batch, finished episodes).
+
+    The network is handed all the games' observations at once, once per step,
+    which is what makes several games cheaper than playing them one after
+    another: the cost of a pass through a 12-64-64 network is mostly the call
+    itself, so one pass over 8 games costs barely more than one game.
+
+    The batch comes back one game after another, not step by step. `reset`
+    marks the first step of each game's block, `last_obs` holds each game's
+    observation after its last step, and `truncated` marks the episodes that
+    ran into the game's step limit, so the update can treat each game as its
+    own stream of steps and keep the advantages of one game out of another.
+    """
+    n = len(games)
+    collected = [{k: [] for k in BATCH_KEYS} for _ in range(n)]
+    reset = np.zeros((n, steps), dtype=bool)
+    reset[:, 0] = True
+    episodes = []
 
     for _ in range(steps):
-        other_action = opponent.act(other_obs)
-        action, logprob, value = agent.act(obs)
-        action = np.asarray(action)
-        next_obs, game_reward, done, info = env.step(action, other_action)
-        next_obs = np.asarray(next_obs, dtype=np.float64)
+        obs = np.stack([game.obs for game in games])
+        other_obs = np.stack([game.other_obs for game in games])
+        other_actions = opponents.act(other_obs)
+        actions, logprobs, values = agent.act_batch(obs)
 
-        reward = float(rewards.compute_reward(obs, action, next_obs,
-                                              game_reward, done, info))
+        for i, game in enumerate(games):
+            action = actions[i]
+            next_obs, game_reward, done, info = game.env.step(
+                action, other_actions[i])
+            next_obs = np.asarray(next_obs, dtype=np.float64)
 
-        batch["obs"].append(obs)
-        batch["actions"].append(action)
-        batch["logprobs"].append(float(logprob))
-        batch["values"].append(float(value))
-        batch["rewards"].append(reward)
-        batch["dones"].append(bool(done))
-        batch["next_obs"].append(next_obs)
+            reward = float(rewards.compute_reward(game.obs, action, next_obs,
+                                                  game_reward, done, info))
+            row = collected[i]
+            row["obs"].append(game.obs)
+            row["actions"].append(action)
+            row["logprobs"].append(float(logprobs[i]))
+            row["values"].append(float(values[i]))
+            row["rewards"].append(reward)
+            row["dones"].append(bool(done))
+            row["next_obs"].append(next_obs)
+            # An episode that ends on the step limit was cut off, not lost:
+            # both sides still have lives. The update bootstraps the critic on
+            # those ends instead of treating them as worth nothing.
+            row["truncated"].append(bool(done and info["ale.lives"] > 0
+                                         and info["ale.otherLives"] > 0))
 
-        episode_return += reward
-        episode_score += game_reward
+            game.episode_return += reward
+            game.episode_score += game_reward
 
-        if render:
-            env.render()
+            if render and i == 0:
+                game.env.render()
 
-        obs = next_obs
-        other_obs = np.asarray(info["otherObs"], dtype=np.float64)
+            game.obs = next_obs
+            game.other_obs = np.asarray(info["otherObs"], dtype=np.float64)
 
-        if done:
-            returns.append(episode_return)
-            scores.append(episode_score)
-            episode_return = 0.0
-            episode_score = 0.0
-            obs = np.asarray(env.reset(), dtype=np.float64)
-            other_obs = obs.copy()
+            if done:
+                episodes.append({"return": game.episode_return,
+                                 "score": game.episode_score})
+                game.episode_return = 0.0
+                game.episode_score = 0.0
+                game.obs = np.asarray(game.env.reset(), dtype=np.float64)
+                game.other_obs = game.obs.copy()
 
-    for k in batch:
-        batch[k] = np.asarray(batch[k])
-    batch["last_obs"] = obs
-
-    episodes = [{"return": r, "score": s} for r, s in zip(returns, scores)]
+    batch = {k: np.concatenate([np.asarray(row[k]) for row in collected])
+             for k in BATCH_KEYS}
+    batch["reset"] = reset.reshape(-1)
+    batch["last_obs"] = np.stack([game.obs for game in games])
     return batch, episodes
 
 
@@ -188,7 +259,10 @@ def main():
                         default="baseline")
     parser.add_argument("--iterations", type=int, default=200)
     parser.add_argument("--steps", type=int, default=4096,
-                        help="steps collected per iteration")
+                        help="steps collected per iteration, all games together")
+    parser.add_argument("--parallel", type=int, default=1, metavar="N",
+                        help="play N games at once, all feeding the one agent "
+                             "(--steps is split over them)")
     parser.add_argument("--eval-every", type=int, default=5,
                         help="evaluate every N iterations (0 = never)")
     parser.add_argument("--eval-episodes", type=int, default=20)
@@ -199,8 +273,17 @@ def main():
     parser.add_argument("--out", default=None,
                         help="run directory (default runs/<timestamp>)")
     parser.add_argument("--resume", default=None, help="checkpoint to continue from")
-    parser.add_argument("--render", action="store_true", help="watch it play")
+    parser.add_argument("--render", action="store_true",
+                        help="watch it play (only the first game with --parallel)")
     args = parser.parse_args()
+
+    if args.parallel < 1:
+        parser.error("--parallel must be at least 1")
+    if args.steps < args.parallel:
+        parser.error("--steps must be at least --parallel: it is the total "
+                     "collected per iteration, split over the games")
+    steps_per_game = args.steps // args.parallel
+    iteration_steps = steps_per_game * args.parallel
 
     torch.manual_seed(args.seed)
     np.random.seed(args.seed)
@@ -210,8 +293,7 @@ def main():
     os.makedirs(ckpt_dir, exist_ok=True)
     log_path = os.path.join(run_dir, "log.csv")
 
-    env = SlimeVolleyEnv()
-    env.seed(args.seed)
+    games = [Game(args.seed + i) for i in range(args.parallel)]
 
     if args.resume:
         agent = Agent.load(args.resume)
@@ -219,7 +301,7 @@ def main():
         agent = Agent(build_actor(OBS_DIM, N_ACTIONS), build_critic(OBS_DIM),
                       seed=args.seed)
 
-    opponent = make_opponent(args.opponent, args.seed, agent)
+    opponents = Opponents(args.opponent, args.seed, agent, args.parallel)
 
     log = open(log_path, "w", newline="")
     writer = csv.writer(log)
@@ -229,19 +311,25 @@ def main():
 
     print(f"run directory: {run_dir}")
     print(f"opponent: {args.opponent}")
+    if args.parallel > 1:
+        print(f"games at once: {args.parallel} "
+              f"({steps_per_game} steps each per iteration)")
+        if iteration_steps != args.steps:
+            print(f"note: {args.steps} steps do not split evenly over "
+                  f"{args.parallel} games, collecting {iteration_steps}")
     total_steps = 0
     recent = collections.deque(maxlen=20)
 
     for iteration in range(1, args.iterations + 1):
         started = time.time()
-        batch, episodes = collect(agent, opponent, env, args.steps,
+        batch, episodes = collect(agent, opponents, games, steps_per_game,
                                   render=args.render)
         metrics = agent.update(batch) or {}
         elapsed = time.time() - started
-        total_steps += args.steps
+        total_steps += iteration_steps
         recent.extend(episodes)
 
-        line = f"it {iteration:4d} | {total_steps:9d} steps | {args.steps / elapsed:7.0f} steps/s"
+        line = f"it {iteration:4d} | {total_steps:9d} steps | {iteration_steps / elapsed:7.0f} steps/s"
         if recent:
             mean_return = float(np.mean([e["return"] for e in recent]))
             mean_score = float(np.mean([e["score"] for e in recent]))
@@ -266,20 +354,21 @@ def main():
                   f"(progress only)", flush=True)
             if args.opponent == "self":
                 copy_mean, copy_std = evaluate_against(
-                    agent, opponent, args.eval_episodes,
+                    agent, opponents.opponent, args.eval_episodes,
                     args.seed + iteration + 1)
                 print(f"         vs your copy:        {copy_mean:+.2f} "
                       f"+- {copy_std:.2f} over {args.eval_episodes} games",
                       flush=True)
                 if copy_mean > args.promote_above:
                     agent.save(os.path.join(ckpt_dir, "champion.pt"))
-                    opponent = FrozenAgentOpponent(agent)
+                    opponents = Opponents("self", args.seed, agent,
+                                          args.parallel)
                     promoted = 1
                     print("         you beat your copy: it is replaced by the "
                           "agent you have now", flush=True)
             agent.save(os.path.join(ckpt_dir, "latest.pt"))
 
-        writer.writerow([iteration, total_steps, round(args.steps / elapsed, 1),
+        writer.writerow([iteration, total_steps, round(iteration_steps / elapsed, 1),
                          round(float(np.mean([e["return"] for e in recent])), 4) if recent else "",
                          round(float(np.mean([e["score"] for e in recent])), 4) if recent else "",
                          len(episodes), eval_mean, eval_std, copy_mean, copy_std,
@@ -288,7 +377,8 @@ def main():
 
     agent.save(os.path.join(ckpt_dir, "latest.pt"))
     log.close()
-    env.close()
+    for game in games:
+        game.env.close()
     print(f"done. checkpoints and log in {run_dir}")
 
 
