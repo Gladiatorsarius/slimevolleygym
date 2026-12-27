@@ -319,6 +319,7 @@ def main():
                   f"{args.parallel} games, collecting {iteration_steps}")
     total_steps = 0
     recent = collections.deque(maxlen=20)
+    best_eval_mean = float("-inf")
 
     for iteration in range(1, args.iterations + 1):
         started = time.time()
@@ -352,6 +353,11 @@ def main():
             print(f"         vs the built-in bot: {eval_mean:+.2f} "
                   f"+- {eval_std:.2f} over {args.eval_episodes} games "
                   f"(progress only)", flush=True)
+            if eval_mean > best_eval_mean:
+                best_eval_mean = eval_mean
+                agent.save(os.path.join(ckpt_dir, "best.pt"))
+                print(f"         new run best: {best_eval_mean:+.2f}; saved best.pt",
+                      flush=True)
             if args.opponent == "self":
                 copy_mean, copy_std = evaluate_against(
                     agent, opponents.opponent, args.eval_episodes,
